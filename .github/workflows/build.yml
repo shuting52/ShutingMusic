@@ -772,4 +772,31 @@ jobs:
 
                       Text(
                           "SHUTING MUSIC  ·  1.0.0",
-                          fontSize = 
+                          fontSize = Text(
+                          "SHUTING MUSIC  ·  1.0.0",
+                          fontSize = 11.sp,
+                          letterSpacing = 2.sp,
+                          color = Color.White.copy(alpha = 0.4f)
+                      )
+
+                      Spacer(Modifier.height(20.dp))
+                  }
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: |
+          gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Prepare APK
+        run: |
+          mkdir -p output
+          cp app/build/outputs/apk/debug/app-debug.apk output/ShutingMusic-v1.0.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShutingMusic-v1.0-APK
+          path: output/*.apk
+          if-no-files-found: error
