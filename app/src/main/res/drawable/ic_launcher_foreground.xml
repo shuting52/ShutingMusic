@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- glass droplet -->
+    <path android:fillColor="#3378DFFF"
+        android:pathData="M54,10 C54,10 24,42 24,63 A30,30 0 1,0 84,63 C84,42 54,10 54,10 Z"/>
+    <path android:fillColor="#6678DFFF"
+        android:pathData="M54,18 C54,18 32,44 32,62 A22,22 0 1,0 76,62 C76,44 54,18 54,18 Z"/>
+    <!-- S curve / note stem -->
+    <path android:fillColor="#EAF9FF"
+        android:pathData="M66,34 L66,68 A9,9 0 1,1 58,59 L58,42 L44,46 L44,74 A9,9 0 1,1 36,65 L36,38 L66,30 Z"/>
+    <!-- highlight -->
+    <path android:fillColor="#99FFFFFF"
+        android:pathData="M38,48 A16,20 0 0,1 46,34 A20,26 0 0,0 38,58 Z"/>
+</vector>
