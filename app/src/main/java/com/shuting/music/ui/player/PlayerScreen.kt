@@ -188,6 +188,8 @@ fun PlayerScreen(
     onSelectQueue: (Int) -> Unit,
     onImportLyrics: () -> Unit,
     onSleepTimer: (Int) -> Unit,
+    pitchSemitones: Int = 0,
+    onCyclePitch: () -> Unit = {},
 ) {
     var mode by remember { mutableStateOf(PlayerMode.VINYL) }
     var showQueue by remember { mutableStateOf(false) }
@@ -329,6 +331,12 @@ fun PlayerScreen(
             }
             TextButton(onClick = onCycleSpeed) {
                 Text("${speed}x", color = secondary, fontSize = 14.sp)
+            }
+            TextButton(onClick = onCyclePitch) {
+                Text(
+                    if (pitchSemitones == 0) "音调" else "音调${if (pitchSemitones > 0) "+" else ""}$pitchSemitones",
+                    color = secondary, fontSize = 14.sp,
+                )
             }
             IconButton(onClick = { showSleep = true }) {
                 Icon(
