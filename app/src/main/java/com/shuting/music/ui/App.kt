@@ -42,6 +42,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -74,6 +76,8 @@ import com.shuting.music.data.Metadata
 import com.shuting.music.lyrics.LrcParser
 import com.shuting.music.model.Song
 import com.shuting.music.playback.PlayerController
+import com.shuting.music.update.UpdateInfo
+import com.shuting.music.update.Updater
 import com.shuting.music.ui.glass.GlassBackground
 import com.shuting.music.ui.glass.GlassCard
 import com.shuting.music.ui.glass.MusicTheme
@@ -112,12 +116,41 @@ fun ShutingMusicApp() {
     var showPlayer by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var sleepMinutes by remember { mutableIntStateOf(0) }
+    var playlists by remember { mutableStateOf(store.loadPlaylists()) }
+    var playCounts by remember { mutableStateOf(store.loadPlayCounts()) }
+    var listenSeconds by remember { mutableStateOf(store.listenSeconds) }
+    var searchHistory by remember { mutableStateOf(store.loadSearchHistory()) }
+    var reduceMotion by remember { mutableStateOf(store.reduceMotion) }
+    var dynamicBg by remember { mutableStateOf(store.dynamicBackground) }
+    var eqPreset by remember { mutableIntStateOf(store.eqPreset) }
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateProgress by remember { mutableStateOf<Float?>(null) }
+    var updateMessage by remember { mutableStateOf("") }
+    val currentVersionCode = remember {
+        runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionCode
+        }.getOrDefault(0)
+    }
+    fun checkUpdate(manual: Boolean) {
+        scope.launch {
+            val info = Updater.check(currentVersionCode)
+            if (info != null) {
+                updateInfo = info
+            } else if (manual) {
+                updateMessage = "已是最新版本"
+            }
+        }
+    }
+    LaunchedEffect(Unit) { checkUpdate(manual = false) }
 
     fun recordHistory(index: Int) {
         val song = songs.getOrNull(index) ?: return
         history = (listOf(song.uri) + history.filter { it != song.uri }).take(50)
         store.saveHistory(history)
         store.lastUri = song.uri
+        playCounts = playCounts + (song.uri to ((playCounts[song.uri] ?: 0) + 1))
+        store.savePlayCounts(playCounts)
     }
 
     // 连接播放服务并恢复队列（断点续播，不自动播放）
@@ -139,8 +172,13 @@ fun ShutingMusicApp() {
 
     // 进度轮询 + 封面懒加载
     LaunchedEffect(Unit) {
+        var tick = 0
         while (true) {
             player.refreshProgress()
+            if (player.isPlaying && ++tick % 2 == 0) {
+                listenSeconds += 1
+                if (listenSeconds % 10L == 0L) store.listenSeconds = listenSeconds
+            }
             delay(500)
         }
     }
@@ -221,7 +259,26 @@ fun ShutingMusicApp() {
         else darkColorScheme(primary = theme.accent)
     ) {
         Box(Modifier.fillMaxSize()) {
-            GlassBackground(theme, Modifier.fillMaxSize())
+            val coverAccent = remember(covers[currentSong?.uri], themeIndex) {
+                val bmp = covers[currentSong?.uri]
+                if (bmp != null && themeIndex == MusicThemes.lastIndex) {
+                    runCatching {
+                        val small = Bitmap.createScaledBitmap(bmp, 8, 8, true)
+                        var r = 0L; var g = 0L; var b = 0L
+                        for (x in 0 until 8) for (y in 0 until 8) {
+                            val px = small.getPixel(x, y)
+                            r += android.graphics.Color.red(px)
+                            g += android.graphics.Color.green(px)
+                            b += android.graphics.Color.blue(px)
+                        }
+                        Color((r / 64).toInt(), (g / 64).toInt(), (b / 64).toInt())
+                    }.getOrNull()
+                } else null
+            }
+            GlassBackground(
+                theme, Modifier.fillMaxSize(),
+                dynamic = dynamicBg && !reduceMotion, coverAccent = coverAccent,
+            )
             // 氛围光晕
             Box(
                 Modifier.fillMaxSize().background(
@@ -270,6 +327,8 @@ fun ShutingMusicApp() {
                     onImportLyrics = {
                         lyricsPicker.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
                     },
+                    pitchSemitones = player.pitchSemitones,
+                    onCyclePitch = { player.cyclePitch() },
                     onSleepTimer = { minutes ->
                         sleepMinutes = minutes
                         if (minutes > 0) {
@@ -295,8 +354,21 @@ fun ShutingMusicApp() {
                                 onPlay = { playSong(it) },
                                 onSearch = { tab = Tab.DISCOVER },
                                 onOpenLibrary = { tab = Tab.LIBRARY },
+                                playCounts = playCounts,
                             )
                             Tab.DISCOVER -> SearchPage(
+                                searchHistory = searchHistory,
+                                onSaveSearch = { q ->
+                                    if (q.isNotBlank()) {
+                                        searchHistory = (listOf(q) +
+                                            searchHistory.filter { it != q }).take(10)
+                                        store.saveSearchHistory(searchHistory)
+                                    }
+                                },
+                                onClearHistory = {
+                                    searchHistory = emptyList()
+                                    store.saveSearchHistory(emptyList())
+                                },
                                 theme = theme, query = query,
                                 onQueryChange = { query = it },
                                 songs = songs.filter {
@@ -310,6 +382,26 @@ fun ShutingMusicApp() {
                                 onImport = { picker.launch(arrayOf("audio/*")) },
                             )
                             Tab.LIBRARY -> LibraryPage(
+                                playlists = playlists,
+                                onCreatePlaylist = { name ->
+                                    playlists = playlists + LibraryStore.Playlist(
+                                        id = System.currentTimeMillis().toString(),
+                                        name = name, songUris = emptyList(),
+                                    )
+                                    store.savePlaylists(playlists)
+                                },
+                                onDeletePlaylist = { pl ->
+                                    playlists = playlists.filter { it.id != pl.id }
+                                    store.savePlaylists(playlists)
+                                },
+                                onAddToPlaylist = { pl, song ->
+                                    playlists = playlists.map {
+                                        if (it.id == pl.id && song.uri !in it.songUris)
+                                            it.copy(songUris = it.songUris + song.uri)
+                                        else it
+                                    }
+                                    store.savePlaylists(playlists)
+                                },
                                 theme = theme, songs = songs.toList(),
                                 favorites = favorites, currentUri = currentSong?.uri,
                                 onImport = { picker.launch(arrayOf("audio/*")) },
@@ -323,6 +415,23 @@ fun ShutingMusicApp() {
                                 onThemeChange = {
                                     themeIndex = it
                                     store.themeIndex = it
+                                },
+                                onCheckUpdate = { checkUpdate(manual = true) },
+                                updateMessage = updateMessage,
+                                listenSeconds = listenSeconds,
+                                totalPlays = playCounts.values.sum(),
+                                eqPreset = eqPreset,
+                                onEqChange = {
+                                    eqPreset = it; store.eqPreset = it
+                                    player.sendEqPreset(it)
+                                },
+                                reduceMotion = reduceMotion,
+                                onReduceMotion = {
+                                    reduceMotion = it; store.reduceMotion = it
+                                },
+                                dynamicBg = dynamicBg,
+                                onDynamicBg = {
+                                    dynamicBg = it; store.dynamicBackground = it
                                 },
                             )
                         }
@@ -348,6 +457,59 @@ fun ShutingMusicApp() {
                     }
                     BottomNav(theme, tab) { tab = it }
                 }
+            }
+
+            updateInfo?.let { info ->
+                AlertDialog(
+                    onDismissRequest = { if (updateProgress == null) updateInfo = null },
+                    title = { Text("发现新版本 ${info.versionName}") },
+                    text = {
+                        Column {
+                            if (info.changelog.isNotBlank()) {
+                                Text(info.changelog)
+                                Spacer(Modifier.height(12.dp))
+                            }
+                            val progress = updateProgress
+                            if (progress != null) {
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    if (progress >= 1f) "下载完成，正在打开安装…"
+                                    else "正在下载 ${(progress * 100).toInt()}%",
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = updateProgress == null,
+                            onClick = {
+                                updateProgress = 0f
+                                scope.launch {
+                                    val apk = Updater.download(context, info) {
+                                        updateProgress = it
+                                    }
+                                    if (apk != null) {
+                                        Updater.install(context, apk)
+                                    } else {
+                                        updateMessage = "下载失败，请检查网络后重试"
+                                    }
+                                    updateProgress = null
+                                    updateInfo = null
+                                }
+                            },
+                        ) { Text("立即更新") }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            enabled = updateProgress == null,
+                            onClick = { updateInfo = null },
+                        ) { Text("稍后再说") }
+                    },
+                )
             }
         }
     }
@@ -501,6 +663,7 @@ private fun HomePage(
     theme: MusicTheme, songs: List<Song>, favorites: Set<String>, history: List<String>,
     currentUri: String?, onImport: () -> Unit, onPlay: (Song) -> Unit,
     onSearch: () -> Unit, onOpenLibrary: () -> Unit,
+    playCounts: Map<String, Int> = emptyMap(),
 ) {
     val recent = history.mapNotNull { uri -> songs.firstOrNull { it.uri == uri } }
     val liked = songs.filter { it.uri in favorites }
@@ -543,6 +706,32 @@ private fun HomePage(
                 EmptyState(theme, "音乐库还是空的，导入你手机里的歌开始听", "导入本地音乐", onImport)
             }
         }
+        if (songs.isNotEmpty()) {
+            item {
+                val daySeed = java.time.LocalDate.now().toEpochDay()
+                val daily = songs.shuffled(kotlin.random.Random(daySeed)).take(5)
+                Column {
+                    Text("本地每日推荐", color = theme.textPrimary(), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    daily.forEach { song ->
+                        SongRow(theme, song, song.uri == currentUri, song.uri in favorites, { onPlay(song) })
+                    }
+                    TextButton(onClick = { onPlay(songs.random()) }) {
+                        Text("随机漫游一首", color = theme.accent, fontSize = 15.sp)
+                    }
+                }
+            }
+        }
+        val frequent = songs.filter { (playCounts[it.uri] ?: 0) > 0 }
+            .sortedByDescending { playCounts[it.uri] ?: 0 }.take(5)
+        if (frequent.isNotEmpty()) {
+            item {
+                Text("常听歌曲", color = theme.textPrimary(), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            }
+            items(frequent) { song ->
+                SongRow(theme, song, song.uri == currentUri, song.uri in favorites, { onPlay(song) })
+            }
+        }
         if (recent.isNotEmpty()) {
             item {
                 Text("最近播放", color = theme.textPrimary(), fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -565,6 +754,9 @@ private fun HomePage(
 
 @Composable
 private fun SearchPage(
+    searchHistory: List<String> = emptyList(),
+    onSaveSearch: (String) -> Unit = {},
+    onClearHistory: () -> Unit = {},
     theme: MusicTheme, query: String, onQueryChange: (String) -> Unit,
     songs: List<Song>, currentUri: String?, onPlay: (Song) -> Unit, onImport: () -> Unit,
 ) {
@@ -573,7 +765,7 @@ private fun SearchPage(
         Text("发现", color = theme.textPrimary(), fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
         Text(
-            "当前仅搜索本地音乐库。在线音源尚未配置，不会伪造搜索结果。",
+            "本地搜索可用。在线音源（网易云/QQ/酷狗/酷我/汽水/B站/WebDAV）尚未配置，不会伪造搜索结果。",
             color = theme.textSecondary(), fontSize = 13.sp,
         )
         Spacer(Modifier.height(14.dp))
@@ -591,6 +783,22 @@ private fun SearchPage(
             ),
             modifier = Modifier.fillMaxWidth(),
         )
+        if (searchHistory.isNotEmpty() && query.isBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("搜索历史", color = theme.textSecondary(), fontSize = 13.sp,
+                    modifier = Modifier.weight(1f))
+                TextButton(onClick = onClearHistory) { Text("清空", fontSize = 13.sp) }
+            }
+            searchHistory.forEach { h ->
+                Text(
+                    h, color = theme.textPrimary(), fontSize = 15.sp,
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable { onQueryChange(h) }
+                        .padding(vertical = 8.dp),
+                )
+            }
+        }
         Spacer(Modifier.height(14.dp))
         if (songs.isEmpty()) {
             EmptyState(
@@ -601,7 +809,9 @@ private fun SearchPage(
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(songs) { song ->
-                    SongRow(theme, song, song.uri == currentUri, false, { onPlay(song) })
+                    SongRow(theme, song, song.uri == currentUri, false, {
+                        onSaveSearch(query); onPlay(song)
+                    })
                 }
             }
         }
@@ -610,6 +820,10 @@ private fun SearchPage(
 
 @Composable
 private fun LibraryPage(
+    playlists: List<LibraryStore.Playlist> = emptyList(),
+    onCreatePlaylist: (String) -> Unit = {},
+    onDeletePlaylist: (LibraryStore.Playlist) -> Unit = {},
+    onAddToPlaylist: (LibraryStore.Playlist, Song) -> Unit = { _, _ -> },
     theme: MusicTheme, songs: List<Song>, favorites: Set<String>, currentUri: String?,
     onImport: () -> Unit, onPlay: (Song) -> Unit, onDelete: (Song) -> Unit,
 ) {
@@ -625,6 +839,66 @@ private fun LibraryPage(
             }
         }
         Spacer(Modifier.height(12.dp))
+        var showCreate by remember { mutableStateOf(false) }
+        var newName by remember { mutableStateOf("") }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("自建歌单", color = theme.textPrimary(), fontSize = 17.sp,
+                fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            TextButton(onClick = { showCreate = true }) {
+                Text("新建歌单", color = theme.accent)
+            }
+        }
+        if (playlists.isEmpty()) {
+            Text("还没有歌单，点「新建歌单」创建", color = theme.textSecondary(), fontSize = 13.sp)
+        }
+        playlists.forEach { pl ->
+            val plSongs = pl.songUris.mapNotNull { uri -> songs.firstOrNull { it.uri == uri } }
+            GlassCard(theme, Modifier.fillMaxWidth().padding(vertical = 4.dp), corner = 22.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(pl.name, color = theme.textPrimary(), fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold)
+                        Text("${plSongs.size} 首", color = theme.textSecondary(), fontSize = 12.sp)
+                    }
+                    if (plSongs.isNotEmpty()) {
+                        TextButton(onClick = { onPlay(plSongs.first()) }) {
+                            Text("播放全部", color = theme.accent)
+                        }
+                    }
+                    TextButton(onClick = { onDeletePlaylist(pl) }) {
+                        Text("删除", color = theme.textSecondary())
+                    }
+                }
+                plSongs.take(5).forEach { song ->
+                    SongRow(theme, song, song.uri == currentUri, song.uri in favorites,
+                        { onPlay(song) })
+                }
+            }
+        }
+        if (showCreate) {
+            AlertDialog(
+                onDismissRequest = { showCreate = false },
+                title = { Text("新建歌单") },
+                text = {
+                    OutlinedTextField(
+                        value = newName, onValueChange = { newName = it },
+                        placeholder = { Text("歌单名称") }, singleLine = true,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        if (newName.isNotBlank()) onCreatePlaylist(newName.trim())
+                        newName = ""; showCreate = false
+                    }) { Text("创建") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showCreate = false }) { Text("取消") }
+                },
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("全部歌曲", color = theme.textPrimary(), fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
         if (songs.isEmpty()) {
             EmptyState(theme, "还没有本地歌曲，点右上角 + 批量导入", "导入本地音乐", onImport)
         } else {
@@ -644,6 +918,11 @@ private fun LibraryPage(
 private fun MinePage(
     theme: MusicTheme, themeIndex: Int, songCount: Int, favoriteCount: Int,
     historyCount: Int, onThemeChange: (Int) -> Unit,
+    onCheckUpdate: () -> Unit = {}, updateMessage: String = "",
+    listenSeconds: Long = 0, totalPlays: Int = 0,
+    eqPreset: Int = 0, onEqChange: (Int) -> Unit = {},
+    reduceMotion: Boolean = false, onReduceMotion: (Boolean) -> Unit = {},
+    dynamicBg: Boolean = true, onDynamicBg: (Boolean) -> Unit = {},
 ) {
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 20.dp),
@@ -659,6 +938,70 @@ private fun MinePage(
                     Stat(theme, "$songCount", "本地歌曲")
                     Stat(theme, "$favoriteCount", "收藏")
                     Stat(theme, "$historyCount", "最近播放")
+                }
+            }
+        }
+        item {
+            GlassCard(theme, Modifier.fillMaxWidth(), corner = 28.dp) {
+                Text("听歌统计", color = theme.textPrimary(), fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "累计播放 $totalPlays 次 · 累计听歌 ${listenSeconds / 3600} 小时 " +
+                        "${(listenSeconds % 3600) / 60} 分钟",
+                    color = theme.textSecondary(), fontSize = 14.sp,
+                )
+            }
+        }
+        item {
+            GlassCard(theme, Modifier.fillMaxWidth(), corner = 28.dp) {
+                Text("均衡器", color = theme.textPrimary(), fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                val presets = listOf("标准", "流行", "摇滚", "古典", "爵士", "电子", "人声", "重低音")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    presets.chunked(4).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { name ->
+                                val idx = presets.indexOf(name)
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(16.dp))
+                                        .background(
+                                            if (idx == eqPreset) theme.accent.copy(alpha = 0.30f)
+                                            else Color.White.copy(alpha = 0.08f)
+                                        )
+                                        .clickable { onEqChange(idx) }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                ) {
+                                    Text(name, color = theme.textPrimary(), fontSize = 14.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("真实作用于播放器音频会话，设备不支持时自动降级。",
+                    color = theme.textSecondary(), fontSize = 12.sp)
+            }
+        }
+        item {
+            GlassCard(theme, Modifier.fillMaxWidth(), corner = 28.dp) {
+                Text("显示与动画", color = theme.textPrimary(), fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("动态流光背景", color = theme.textPrimary(),
+                        modifier = Modifier.weight(1f))
+                    androidx.compose.material3.Switch(
+                        checked = dynamicBg, onCheckedChange = onDynamicBg,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("减少动态效果", color = theme.textPrimary(),
+                        modifier = Modifier.weight(1f))
+                    androidx.compose.material3.Switch(
+                        checked = reduceMotion, onCheckedChange = onReduceMotion,
+                    )
                 }
             }
         }
@@ -697,11 +1040,18 @@ private fun MinePage(
                 Text("关于淑婷播放器", color = theme.textPrimary(), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "版本 1.1.0（第一阶段）\n无广告 · 不强制登录 · 无行为追踪\n" +
+                    "版本 1.1.0\n无广告 · 不强制登录 · 无行为追踪\n" +
                         "歌曲、收藏、历史与歌词只保存在本机。\n" +
                         "在线音源、AI 识曲、均衡器等功能在后续阶段接入，未配置时不会伪造效果。",
                     color = theme.textSecondary(), fontSize = 14.sp, lineHeight = 21.sp,
                 )
+                Spacer(Modifier.height(10.dp))
+                TextButton(onClick = onCheckUpdate) {
+                    Text("检查更新", color = theme.accent, fontSize = 16.sp)
+                }
+                if (updateMessage.isNotEmpty()) {
+                    Text(updateMessage, color = theme.textSecondary(), fontSize = 13.sp)
+                }
             }
         }
         item { Spacer(Modifier.height(8.dp)) }
