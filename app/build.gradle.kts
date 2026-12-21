@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -11,14 +13,37 @@ android {
         applicationId = "com.shuting.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 5
+        versionName = "2.0.0-beta"
         vectorDrawables { useSupportLibrary = true }
     }
 
+    signingConfigs {
+        // 固定正式签名：keystore.properties 指向本机/CI 的签名文件（不入库），
+        // v1+v2+v3 全开，覆盖升级无需卸载。无配置文件时回退 debug 签名。
+        val ksProps = Properties().apply {
+            val f = listOf(
+                rootProject.file("keystore.properties"),
+                file("/home/hatch/workspace/shuting-music-signing/keystore.properties"),
+            ).firstOrNull { it.exists() }
+            if (f != null) f.inputStream().use { load(it) }
+        }
+        if (ksProps.getProperty("storeFile") != null) {
+            create("release") {
+                storeFile = file(ksProps.getProperty("storeFile"))
+                storePassword = ksProps.getProperty("storePassword")
+                keyAlias = ksProps.getProperty("keyAlias")
+                keyPassword = ksProps.getProperty("keyPassword")
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
