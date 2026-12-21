@@ -28,3 +28,17 @@
   单文件写入可用（README 已推送，commit 1c59d5c），
   其余文件与 PR 待补推。gradle-wrapper.jar 为二进制，
   连接器无法随附，CI 中由 Setup Gradle 重新生成，源码 ZIP 内含完整 jar。
+
+## 2026-12-21 v2.0.0-beta 推进
+- 应用内更新、固定正式签名(v1+v2+v3)、Liquid Glass 动态流光、8主题、
+  每日推荐/常听/随机漫游、搜索历史、自建歌单基础版、听歌统计基础版、
+  真实均衡器8预设、音调±12半音、LRC/SRT/VTT/TTML/ASS 歌词解析、
+  桌面悬浮歌词基础版、桌面小组件、Subsonic/Navidrome 音源接口。
+- 未完成与外部依赖见 FEATURE_MATRIX.md，不得虚报正式完整版，故以 beta 交付。
+- 2026-12-21 用户批准：逐个推送 v2 源码到 feature/v1.1-liquid-glass、
+  建 v2.0.0-beta Release 挂 APK、接通应用内更新。update.json 已填
+  APK SHA-256；清单暂挂 feature/phase1-native-player 分支（已装 beta
+  的 MANIFEST_URL 指向此处），PR 合并到 main 后改址并保留旧址过渡。
+  gradlew.bat 与远程仅换行符差异，不重推；.github/workflows/build.yml
+  因集成无 workflows 权限仍无法推送（远程为旧版），wrapper jar 为
+  二进制无法经连接器推送，CI 由 Setup Gradle 重新生成。
