@@ -165,10 +165,40 @@ class PlayerController(private val context: Context) {
         val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
         val next = speeds[(speeds.indexOf(speed).coerceAtLeast(0) + 1) % speeds.size]
         speed = next
-        controller?.setPlaybackSpeed(next)
+        val pitch = Math.pow(2.0, pitchSemitones / 12.0).toFloat()
+        controller?.playbackParameters =
+            androidx.media3.common.PlaybackParameters(next, pitch)
     }
 
     fun pause() = controller?.pause()
+
+    var pitchSemitones by mutableIntStateOf(0)
+        private set
+
+    /** 真实音调调节：PlaybackParameters.pitch = 2^(半音/12)，范围 ±12。 */
+    fun applyPitchSemitones(semitones: Int) {
+        pitchSemitones = semitones.coerceIn(-12, 12)
+        val pitch = Math.pow(2.0, pitchSemitones / 12.0).toFloat()
+        controller?.playbackParameters =
+            androidx.media3.common.PlaybackParameters(speed, pitch)
+    }
+
+    fun cyclePitch() {
+        val next = when (pitchSemitones) {
+            0 -> 2; 2 -> 4; 4 -> -2; -2 -> -4; else -> 0
+        }
+        applyPitchSemitones(next)
+    }
+
+    fun sendEqPreset(preset: Int) {
+        val args = android.os.Bundle().apply { putInt("preset", preset) }
+        controller?.sendCustomCommand(
+            androidx.media3.session.SessionCommand(
+                PlaybackService.CMD_SET_EQ, android.os.Bundle.EMPTY,
+            ),
+            args,
+        )
+    }
 
     fun refreshProgress() {
         val c = controller ?: return
